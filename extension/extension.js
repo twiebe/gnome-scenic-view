@@ -2,9 +2,9 @@
 //
 // Scenic View - GNOME Shell extension
 //
-// - Edge gaps for maximized and tiled windows, measured to panels (struts.js).
-// - Optionally keeps shadow and rounded corners on maximized windows by
-//   pseudo-maximizing them (controller.js).
+// - Edge gaps for maximized and tiled windows, measured to panels, by
+//   pseudo-maximizing and pseudo-tiling them (controller.js). This also keeps
+//   shadow and rounded corners on maximized windows.
 // - A shortcut toggles the focused window into scenic view: maximized with
 //   larger margins, so more of the wallpaper stays visible.
 
@@ -15,7 +15,6 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 
 import {ScenicController, MAX_H, MAX_V, MAX_BOTH} from './controller.js';
-import {GapStruts} from './struts.js';
 import {usableShortcuts} from './keys.js';
 
 const SHORTCUT_KEY = 'toggle-scenic-view';
@@ -62,14 +61,11 @@ export default class ScenicViewExtension extends Extension {
         this._settings = this.getSettings();
         this._idles = new Set();
         this._tracked = new Set();
-        this._struts = new GapStruts();
 
         const platform = {
             maxFlags,
             frameRect: w => rectOf(w.get_frame_rect()),
             workArea: w => rectOf(w.get_work_area_current_monitor()),
-            baseArea: w => this._struts.baseArea(w.get_monitor()) ??
-                rectOf(w.get_work_area_current_monitor()),
             // Mutter's allows_resize() is FALSE for every maximized window, so
             // for those can_maximize() (FALSE for fixed-size windows) decides.
             eligible: w => w.get_window_type() === Meta.WindowType.NORMAL &&
@@ -85,9 +81,7 @@ export default class ScenicViewExtension extends Extension {
             log: msg => console.log(`scenic-view: ${msg}`),
         };
 
-        const cfg = readConfig(this._settings);
-        this._controller = new ScenicController(platform, cfg);
-        this._struts.setGaps(cfg.outerH, cfg.outerV);
+        this._controller = new ScenicController(platform, readConfig(this._settings));
 
         this._settings.connectObject('changed', (s, key) => this._onSettingsChanged(key), this);
 
@@ -95,15 +89,10 @@ export default class ScenicViewExtension extends Extension {
             'window-created', (d, w) => this._track(w),
             'grab-op-begin', (d, w) => w && this._controller.grabBegin(w),
             'grab-op-end', (d, w) => w && this._controller.grabEnd(w),
-            'workareas-changed', () => {
-                this._struts.update();
-                this._controller.workAreasChanged();
-            },
+            'workareas-changed', () => this._controller.workAreasChanged(),
             this);
-        Main.layoutManager.connectObject('monitors-changed', () => {
-            this._struts.monitorsChanged();
-            this._controller.workAreasChanged();
-        }, this);
+        Main.layoutManager.connectObject('monitors-changed',
+            () => this._controller.workAreasChanged(), this);
 
         for (const actor of global.get_window_actors())
             this._track(actor.meta_window);
@@ -125,8 +114,6 @@ export default class ScenicViewExtension extends Extension {
 
         this._controller.destroy();
         this._controller = null;
-        this._struts.destroy();
-        this._struts = null;
         this._settings = null;
     }
 
@@ -136,9 +123,7 @@ export default class ScenicViewExtension extends Extension {
             this._bindShortcut();
             return;
         }
-        const cfg = readConfig(this._settings);
-        this._struts.setGaps(cfg.outerH, cfg.outerV);
-        this._controller.setConfig(cfg);
+        this._controller.setConfig(readConfig(this._settings));
     }
 
     _bindShortcut() {

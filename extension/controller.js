@@ -5,9 +5,8 @@
 //
 //   maxFlags(w)      0, MAX_H, MAX_V or MAX_BOTH
 //   frameRect(w)     current frame rect
-//   workArea(w)      Mutter's work area of the window's monitor (includes our
-//                    gap struts, so it is the gapped area)
-//   baseArea(w)      the same area without our gap struts (panels excluded)
+//   workArea(w)      Mutter's work area of the window's monitor (panels and
+//                    docks excluded)
 //   eligible(w)      normal, movable, resizable, not fullscreen
 //   canMaximize(w)
 //   maximize(w), unmaximize(w), moveResize(w, rect)
@@ -16,17 +15,23 @@
 //   now()            milliseconds, monotonic
 //   log(msg)
 //
-// Edge gaps for real maximize and native tiling come from struts (struts.js),
-// not from here. This module does two things:
+// Mutter fills its work area exactly with maximized and tiled windows, and
+// shrinking the work area (struts) would also move the edges where dragging
+// a window maximizes or tiles it, and keep windows away from the top bar. So
+// the gaps come from here, by "pseudo" states: the window is un-maximized
+// right away and sized by us. It stays a normal window. Mutter tells us about
+// a maximize or tile only after the fact, so the app sees it briefly.
 //
-// 1. Pseudo-maximize ("keep decoration" setting): GTK/libadwaita apps drop
-//    their shadow and rounded corners when maximized. So when a window gets
-//    maximized, we un-maximize it right away and size it to the work area
-//    instead. It stays a normal window. Maximizing it again (button,
-//    double-click, Super+Up) restores the previous geometry. Mutter tells us
-//    about a maximize only after the fact, so the app sees it briefly.
-// 2. Scenic view: a floating window sized to the area minus the scenic
-//    margins. Toggling again restores what was there before.
+// 1. Pseudo-maximize ("keep decoration" setting, which also keeps the shadow
+//    and rounded corners GTK/libadwaita apps drop when maximized): sized to
+//    the work area minus the edge gaps. Maximizing it again (button,
+//    double-click, Super+Up) restores the previous geometry.
+// 2. Pseudo-tile (whenever a gap is set): Super+Left/Right or dropping on a
+//    side edge sizes the window to that half of the gapped area, with the gap
+//    between the halves too. The same shortcut again restores the previous
+//    geometry, like Mutter does.
+// 3. Scenic view: sized to the work area minus the scenic margins. Toggling
+//    again goes back to where it was before.
 
 import * as G from './geometry.js';
 
@@ -45,14 +50,21 @@ export class ScenicController {
         this._p = platform;
         this._cfg = {...config};
         this._windows = new Set();
-        // w -> {kind: 'max' | 'scenic', restore: rect, fromMax: bool, settleUntil: ms}
+        // w -> {kind: 'max' | 'tile' | 'scenic', side: 'left' | 'right' (tile),
+        //       restore: rect, back: {kind, side} | null (what scenic view
+        //       goes back to), settleUntil: ms}
         this._pseudo = new Map();
         this._lastNormal = new Map(); // w -> last geometry while not maximized
         this._busy = new Set(); // windows we are changing right now
         this._grabbed = new Map(); // w -> pseudo state when a move/resize grab began
-        this._pending = new Set(); // windows with an intercepted maximize queued
+        this._pending = new Set(); // windows with an intercepted maximize or tile queued
+        // w -> {p, dropped, restore}: tiled by Mutter, waiting for the tile
+        // geometry that tells us which side. Captured when the tile began.
+        this._tiling = new Map();
         this._maximizeAt = new Map(); // w -> rect to reach before maximizing for real
-        this._rate = new G.RateLimiter(4, 1000, () => platform.now());
+        // Each maximize or tile costs two or three fits: Mutter's own geometry
+        // reaches the client after our request.
+        this._rate = new G.RateLimiter(8, 1000, () => platform.now());
     }
 
     get config() {
@@ -74,6 +86,7 @@ export class ScenicController {
         this._busy.clear();
         this._grabbed.clear();
         this._pending.clear();
+        this._tiling.clear();
         this._maximizeAt.clear();
     }
 
@@ -91,6 +104,8 @@ export class ScenicController {
             this._lastNormal.set(w, G.rectOf(this._p.frameRect(w)));
         else if (flags === MAX_BOTH && this._cfg.keepDecoration)
             this._interceptMaximize(w);
+        else if (flags === MAX_V && this._tilingOn())
+            this._tileChanged(w);
     }
 
     removeWindow(w) {
@@ -100,6 +115,7 @@ export class ScenicController {
         this._busy.delete(w);
         this._grabbed.delete(w);
         this._pending.delete(w);
+        this._tiling.delete(w);
         this._maximizeAt.delete(w);
         this._rate.forget(w);
     }
@@ -119,6 +135,8 @@ export class ScenicController {
             return;
         }
 
+        if (flags !== MAX_V)
+            this._tiling.delete(w);
         if (flags === MAX_BOTH) {
             if (this._cfg.keepDecoration)
                 this._interceptMaximize(w);
@@ -126,8 +144,12 @@ export class ScenicController {
                 this._pseudo.delete(w); // the user maximized a scenic window
             return;
         }
+        if (flags === MAX_V && this._tilingOn()) {
+            this._tileChanged(w);
+            return;
+        }
         if (flags !== 0) {
-            // Partially maximized or tiled (Super+Left/Right): not ours any more.
+            // Partially maximized, or tiled without gaps: not ours any more.
             this._pseudo.delete(w);
             return;
         }
@@ -168,6 +190,10 @@ export class ScenicController {
             const p = this._pseudo.get(w);
             if (!p || p !== atStart || !this._windows.has(w))
                 return;
+            // Dropped on a side edge: tiled, the tile geometry may still be
+            // on its way. windowChanged() takes it from here.
+            if (this._p.maxFlags(w) !== 0)
+                return;
             const g = this._p.frameRect(w);
             const t = this._target(w, p);
             if (!G.sameRect(g, t) && !G.roundedFrom(g, t)) {
@@ -199,6 +225,12 @@ export class ScenicController {
                     this._interceptMaximize(w);
             }
         }
+        if (this._tilingOn() && !(old.outerH > 0 || old.outerV > 0)) {
+            for (const w of this._windows) {
+                if (this._p.eligible(w) && this._p.maxFlags(w) === MAX_V)
+                    this._tileChanged(w);
+            }
+        }
         this.workAreasChanged();
     }
 
@@ -211,31 +243,34 @@ export class ScenicController {
         const p = this._pseudo.get(w);
 
         if (p?.kind === 'scenic') {
-            if (!p.fromMax) {
+            const back = p.back;
+            if (!back) {
                 this._leave(w);
-            } else if (this._cfg.keepDecoration) {
-                p.kind = 'max'; // back to a gapped pseudo-maximize
-                p.fromMax = false;
-                this._refit(w);
-            } else {
+            } else if (back.kind === 'max' && !this._cfg.keepDecoration) {
                 this._pseudo.delete(w); // back to a real maximize
                 this._maximizeFrom(w, p.restore);
+            } else {
+                // back to a gapped pseudo-maximize or pseudo-tile
+                p.kind = back.kind;
+                p.side = back.side;
+                p.back = null;
+                this._refit(w);
             }
             return;
         }
         if (p) {
+            p.back = {kind: p.kind, side: p.side};
             p.kind = 'scenic';
-            p.fromMax = true;
             this._refit(w);
             return;
         }
         if (this._p.maxFlags(w) === MAX_BOTH) {
             const restore = this._lastNormal.get(w) ?? G.defaultRestore(this._p.workArea(w));
-            this._enter(w, 'scenic', restore, true);
+            this._enter(w, {kind: 'scenic', back: {kind: 'max'}}, restore);
         } else {
-            // Floating, or tiled/partially maximized: restored as a floating
-            // window at the same geometry (GNOME has no API to re-tile).
-            this._enter(w, 'scenic', G.rectOf(this._p.frameRect(w)), false);
+            // Floating, or partially maximized: restored as a floating window
+            // at the same geometry.
+            this._enter(w, {kind: 'scenic'}, G.rectOf(this._p.frameRect(w)));
         }
     }
 
@@ -251,10 +286,20 @@ export class ScenicController {
         }
     }
 
+    // Tiling is intercepted only with a gap: without one, Mutter's tiling is
+    // what we would do anyway (and the tile geometry couldn't tell a fresh
+    // tile from one of ours).
+    _tilingOn() {
+        return this._cfg.outerH > 0 || this._cfg.outerV > 0;
+    }
+
     _target(w, p) {
-        return p.kind === 'scenic'
-            ? G.scenicRect(this._p.baseArea(w), this._cfg)
-            : G.rectOf(this._p.workArea(w));
+        const a = G.rectOf(this._p.workArea(w));
+        if (p.kind === 'scenic')
+            return G.scenicRect(a, this._cfg);
+        if (p.kind === 'tile')
+            return G.tileRect(a, this._cfg, p.side);
+        return G.gapArea(a, this._cfg);
     }
 
     _fit(w) {
@@ -276,8 +321,8 @@ export class ScenicController {
         this._fit(w);
     }
 
-    _enter(w, kind, restore, fromMax) {
-        const p = {kind, restore: G.rectOf(restore), fromMax, settleUntil: 0};
+    _enter(w, {kind, side, back = null}, restore) {
+        const p = {kind, side, restore: G.rectOf(restore), back, settleUntil: 0};
         this._pseudo.set(w, p);
         if (this._p.maxFlags(w) !== 0)
             this._own(w, () => this._p.unmaximize(w));
@@ -334,18 +379,63 @@ export class ScenicController {
                 return;
             if (p && !dropped && this._pseudo.get(w) === p) {
                 this._own(w, () => this._p.unmaximize(w));
-                if (p.kind === 'scenic') {
-                    // Scenic view isn't maximized (the button says so too):
-                    // maximize, keeping the original restore geometry.
+                if (p.kind !== 'max') {
+                    // Scenic view and tiles aren't maximized (the button says
+                    // so too): maximize, keeping the original restore geometry.
                     p.kind = 'max';
-                    p.fromMax = false;
+                    p.side = undefined;
+                    p.back = null;
                     this._refit(w);
                 } else {
                     this._leave(w);
                 }
             } else {
-                this._enter(w, 'max', restore ?? G.defaultRestore(this._p.workArea(w)), false);
+                this._enter(w, {kind: 'max'}, restore ?? G.defaultRestore(this._p.workArea(w)));
             }
+        });
+    }
+
+    // Mutter tiled the window (it is maximized vertically). Which side shows
+    // only once the client took the tile geometry, so remember what the window
+    // was when the tile began and decide when the geometry is there.
+    _tileChanged(w) {
+        let t = this._tiling.get(w);
+        if (!t) {
+            const p = this._pseudo.get(w);
+            t = {
+                p,
+                dropped: p !== undefined && this._grabbed.has(w), // dragged to a side edge
+                restore: p ? p.restore : this._lastNormal.get(w),
+            };
+            this._tiling.set(w, t);
+        }
+        const side = G.tileSide(this._p.frameRect(w), this._p.workArea(w));
+        if (!side)
+            return;
+        this._tiling.delete(w);
+        this._interceptTile(w, side, t);
+    }
+
+    // Take the tile back and pseudo-tile the window. Tiling a window that is
+    // pseudo-tiled to the same side already restores it, like Mutter's
+    // Super+Left/Right does for tiled windows.
+    _interceptTile(w, side, {p, dropped, restore}) {
+        if (this._pending.has(w))
+            return;
+        this._pending.add(w);
+        this._p.later(() => {
+            this._pending.delete(w);
+            if (!this._windows.has(w) || !this._tilingOn() ||
+                this._p.maxFlags(w) !== MAX_V)
+                return;
+            if (p && !dropped && this._pseudo.get(w) === p &&
+                p.kind === 'tile' && p.side === side) {
+                this._own(w, () => this._p.unmaximize(w));
+                this._leave(w);
+                return;
+            }
+            this._enter(w, {kind: 'tile', side},
+                restore ?? G.defaultRestore(this._p.workArea(w)));
         });
     }
 }

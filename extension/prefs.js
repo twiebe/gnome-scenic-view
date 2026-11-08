@@ -99,7 +99,7 @@ export default class ScenicViewPreferences extends ExtensionPreferences {
         const keep = new Adw.SwitchRow({
             title: 'Keep shadow and rounded corners',
             subtitle: 'Maximized windows become normal windows sized to the gapped area. ' +
-                'Apps may briefly redraw as maximized.',
+                'Apps may briefly redraw as maximized. Off: maximized windows fill the screen without gaps.',
         });
         settings.bind('keep-decoration-when-maximized', keep, 'active', Gio.SettingsBindFlags.DEFAULT);
         maximized.add(keep);

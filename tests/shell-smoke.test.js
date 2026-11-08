@@ -31,7 +31,8 @@ function fakeWindow(rect) {
         can_maximize: () => true,
         get_monitor: () => 0,
         get_frame_rect() { return {...this.rect}; },
-        get_work_area_current_monitor: () => ({x: 32, y: 64, width: 1856, height: 984}),
+        // Mutter's work area: below the 32 px top bar.
+        get_work_area_current_monitor: () => ({x: 0, y: 32, width: 1920, height: 1048}),
         maximize() { this.maximized_horizontally = this.maximized_vertically = true; },
         unmaximize() { this.maximized_horizontally = this.maximized_vertically = false; },
         move_resize_frame(userOp, x, y, width, height) {
@@ -49,21 +50,17 @@ globalThis.global = {
 
 const {default: ScenicViewExtension} = await import('../extension/extension.js');
 
-const ours = () => Main.layoutManager._trackedActors.filter(d => d.actor.name?.startsWith('scenic-view'));
 
 test('enable() and disable() run and clean up', () => {
     const ext = new ScenicViewExtension({uuid: 'scenic-view@twiebe.github.com'});
     ext.enable();
 
-    assert.equal(ours().length, 4);
-    const top = ours().find(d => d.actor.name.endsWith('top')).actor;
-    // Top strut reaches past the 32 px top bar by the 32 px gap.
-    assert.deepEqual([top.x, top.y, top.width, top.height], [0, 0, 1920, 64]);
+    // No struts: they would move Mutter's maximize/tile edges.
+    assert.equal(Main.layoutManager._trackedActors.length, 1);
     assert.ok(Main.wm.keybindings.has('toggle-scenic-view'));
     assert.ok(window1._handlers.length > 0);
 
     ext.disable();
-    assert.equal(ours().length, 0);
     assert.ok(!Main.wm.keybindings.has('toggle-scenic-view'));
     assert.equal(window1._handlers.length, 0);
     assert.equal(global.display._handlers.length, 0);
@@ -75,24 +72,11 @@ test('the shortcut puts the focused window into scenic view and back', () => {
     ext.enable();
     const before = window1.get_frame_rect();
     Main.wm.keybindings.get('toggle-scenic-view')();
-    // Base area: below the 32 px top bar, minus the 80 px scenic margins.
+    // Work area minus the 80 px scenic margins.
     assert.deepEqual(window1.get_frame_rect(), {x: 80, y: 112, width: 1760, height: 888});
     Main.wm.keybindings.get('toggle-scenic-view')();
     assert.deepEqual(window1.get_frame_rect(), before);
     runSources();
-    ext.disable();
-});
-
-test('gap 0 leaves empty struts, since GNOME Shell counts hidden chrome too', () => {
-    const ext = new ScenicViewExtension({uuid: 'scenic-view@twiebe.github.com'});
-    ext.enable();
-    settingsValues['outer-gap-horizontal'] = 0;
-    Extension.lastSettings.emit('changed', 'outer-gap-horizontal');
-    for (const side of ['left', 'right']) {
-        const a = ours().find(d => d.actor.name.endsWith(side)).actor;
-        assert.equal(a.width * a.height, 0, side);
-    }
-    settingsValues['outer-gap-horizontal'] = 32;
     ext.disable();
 });
 
@@ -105,9 +89,27 @@ test('new windows are tracked and removed windows forgotten', () => {
     w.emit('notify::maximized-vertically');
     runSources(); // pseudo-maximize
     assert.equal(w.maximized_horizontally, false);
+    // Work area minus the 32 px gaps.
     assert.deepEqual(w.get_frame_rect(), {x: 32, y: 64, width: 1856, height: 984});
     w.emit('unmanaged');
     assert.equal(w._handlers.length, 0);
+    ext.disable();
+});
+
+test('Super+Left tiles a window to the gapped left half', () => {
+    const ext = new ScenicViewExtension({uuid: 'scenic-view@twiebe.github.com'});
+    ext.enable();
+    const w = fakeWindow({x: 300, y: 200, width: 900, height: 600});
+    global.display.emit('window-created', w);
+    // Mutter: maximized vertically, then the tile geometry.
+    w.maximized_vertically = true;
+    w.emit('notify::maximized-vertically');
+    w.rect = {x: 0, y: 32, width: 960, height: 1048};
+    w.emit('size-changed');
+    runSources(); // pseudo-tile
+    assert.equal(w.maximized_vertically, false);
+    assert.deepEqual(w.get_frame_rect(), {x: 32, y: 64, width: 912, height: 984});
+    w.emit('unmanaged');
     ext.disable();
 });
 

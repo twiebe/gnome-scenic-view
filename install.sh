@@ -11,7 +11,6 @@ gnome-extensions pack extension --force --out-dir=build \
   --extra-source=controller.js \
   --extra-source=geometry.js \
   --extra-source=keys.js \
-  --extra-source=struts.js \
   --schema=schemas/org.gnome.shell.extensions.scenic-view.gschema.xml
 gnome-extensions install --force "build/$UUID.shell-extension.zip"
 

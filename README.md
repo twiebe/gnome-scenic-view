@@ -11,7 +11,11 @@ half tiling (Super+Left/Right, dragging to screen edges).
 ## Features
 
 - **Gaps for maximized and tiled windows**, separately for left/right and
-  top/bottom, measured to panels (top bar, docks), not to the screen edge.
+  top/bottom, measured to panels (top bar, docks), not to the screen edge. Two
+  windows tiled side by side keep the left/right gap between them too.
+- **Dragging stays as in GNOME**: windows can be moved up to the top bar, and
+  dropping on a screen edge maximizes or tiles at the same spot as without the
+  extension.
 - **Shadow and rounded corners stay**: GTK and libadwaita apps draw maximized
   windows without shadow and with square corners. By default, maximized windows
   therefore become normal windows sized to the gapped area. Maximizing again
@@ -102,15 +106,17 @@ gsettings --schemadir ~/.local/share/gnome-shell/extensions/scenic-view@twiebe.g
 
 ## How it works
 
-- **Edge gaps via struts:** for each monitor, the extension places four invisible,
-  non-reactive actors along the edges and registers them with GNOME Shell's layout
-  manager as struts, the same mechanism the top bar uses. Mutter shrinks the work
-  area by them, so maximizing and tiling keep the gaps natively. Each strut reaches
-  past the other chrome on its side plus the gap, so the gap is measured to panels.
+- **Edge gaps:** Mutter always fills its work area (the monitor minus top bar and
+  docks) exactly with maximized and tiled windows. So the extension takes the
+  maximize or tile back right away and sizes the window itself: to the work area
+  minus the gaps. The work area itself stays untouched. Shrinking it (with struts,
+  as earlier versions did) would also move the edges where dragging a window
+  maximizes or tiles it, and keep windows away from the top bar.
 - **Maximize:** see [Maximize modes](#maximize-modes).
-- **Scenic view** makes the window a floating window sized to the work area (without
-  the edge gaps) minus the scenic margins. Toggling again restores the previous
-  geometry, or maximizes the window again if it was maximized.
+- **Tiling:** see [Tiling](#tiling).
+- **Scenic view** makes the window a floating window sized to the work area minus
+  the scenic margins. Toggling again restores the previous geometry, or maximizes
+  or tiles the window again if it was maximized or tiled.
 - **Shortcut:** registered with `Main.wm.addKeybinding()` and active in normal mode
   only (not in the overview or on the lock screen).
 
@@ -121,11 +127,11 @@ extension un-maximizes it and sizes it to the gapped area. It stays a normal win
 with shadow and rounded corners. The extension tracks this "maximized" state itself:
 
 - Maximizing again (button, double-click, Super+Up) restores the previous size.
-- Maximizing a window in scenic view maximizes it (with the normal gaps); maximizing
-  it once more restores the size it had before.
-- Dragging the window or resizing it makes it a normal window again. Dropping it on
-  the top screen edge maximizes it again.
-- Tiling it (Super+Left/Right) makes it a normal tiled window.
+- Maximizing a window in scenic view or a tiled window maximizes it (with the normal
+  gaps); maximizing it once more restores the size it had before.
+- Dragging the window or resizing it makes it a normal window again, at its current
+  size. Dropping it on the top screen edge maximizes it again.
+- Tiling it (Super+Left/Right) tiles it with gaps, see [Tiling](#tiling).
 - Panel, monitor and gap changes are picked up.
 
 Trade-offs: Mutter reports a maximize only after it happened, so the application
@@ -133,27 +139,39 @@ briefly gets the maximized state and may redraw once without shadow before it is
 sized back. The maximize button shows these windows as *not* maximized, and
 applications won't remember being maximized on their next start.
 
-**Real maximize (option off).** Windows maximize normally into the gapped work area.
-Everything behaves as usual, but GTK/libadwaita apps draw maximized windows without
-shadow and with square corners.
+**Real maximize (option off).** Windows maximize normally, filling the work area
+**without gaps** (Mutter doesn't allow anything else for maximized windows). GTK and
+libadwaita apps draw them without shadow and with square corners. Tiling and scenic
+view keep their gaps.
+
+## Tiling
+
+As long as one of the edge gaps is set, tiling (Super+Left/Right, dropping a window on
+the left or right screen edge) works like pseudo-maximize: the extension un-tiles the
+window and sizes it to that half of the gapped area, with the left/right gap between
+the two halves.
+
+- The same shortcut again (Super+Left on a window on the left half) restores the
+  previous size, like GNOME does. The other direction moves it to the other half.
+- Super+Up maximizes it; maximizing again restores the size from before tiling.
+- Dragging or resizing it makes it a normal window, at its current size.
+
+Trade-offs: for GNOME these are normal windows, so two windows tiled side by side no
+longer resize together, and Super+Down doesn't restore them (use the tile shortcut
+again). Like with maximize, the application briefly gets the tiled state. Mutter
+doesn't tell extensions the tile side, so the extension reads it from the window's
+geometry.
+
+With both edge gaps at 0, tiling is left to GNOME.
 
 ## Known limitations
 
-- **No gap between tiled windows.** Mutter puts two half-tiled windows edge to edge
-  and enforces the tile geometry. A gap there would need the extension to replace
-  GNOME's tiling, which it doesn't.
-- **Multi-monitor:** Mutter ignores struts on monitor edges that border another
-  monitor, so gaps appear only on the outer edges of the combined screen area.
-- **Scenic view from a tiled window** restores it as a floating window at the same
-  geometry, not as a tiled window (GNOME has no extension API to re-tile).
-- **The overview** shows windows within the smaller work area, so the gaps are also
-  visible there.
+- **Maximized and tiled windows are normal windows for GNOME** (see the trade-offs
+  under [Maximize modes](#maximize-modes) and [Tiling](#tiling)).
 - **Lock screen:** the extension stays enabled on the lock screen
-  (`session-modes`), so that windows don't jump when GNOME would otherwise remove and
-  re-add the struts on every lock/unlock. The shortcut does nothing there.
-- **Reading other panels' struts** uses `Main.layoutManager._trackedActors`, a
-  private field. If a future GNOME version changes it, the extension falls back to
-  the top bar only.
+  (`session-modes`), so that maximized and tiled windows keep that state across
+  locking (it is lost when the extension is disabled). The shortcut does nothing
+  there.
 
 ## Troubleshooting
 
@@ -167,8 +185,7 @@ journalctl --user -b | grep -iE 'scenic|JS ERROR'
 extension/
   metadata.json   extension metadata (uuid, shell-version, session modes)
   extension.js    GNOME Shell integration: signals, keybinding, settings
-  controller.js   window logic (pseudo-maximize, scenic view), no GNOME imports
-  struts.js       gap struts on the monitor edges
+  controller.js   window logic (pseudo-maximize, pseudo-tile, scenic view), no GNOME imports
   keys.js         shortcut sanity check
   geometry.js     pure geometry helpers, no GNOME imports
   prefs.js        settings dialog (libadwaita, runs outside the shell)
@@ -185,8 +202,9 @@ npm test
 
 The mock models what matters for the window logic: the maximize state changes right
 away while the geometry follows only when the client acknowledges, un-maximize
-restores the geometry saved at maximize time, fully maximized windows are constrained
-to the work area, and size-increment and fixed-size clients. It is not Mutter.
+restores the geometry saved at maximize time, maximized and tiled windows are
+constrained to the work area or their half of it, the tile shortcut un-tiles a window
+tiled to the same side, and size-increment and fixed-size clients. It is not Mutter.
 
 `tests/shell-smoke.test.js` runs `enable()` and `disable()` against small stand-ins
 for the GNOME Shell modules (`tests/shell-stubs/`), modeled on the GNOME 50 sources:

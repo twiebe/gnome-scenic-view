@@ -5,7 +5,6 @@ import assert from 'node:assert/strict';
 import * as G from '../extension/geometry.js';
 
 const monitor = {x: 0, y: 0, width: 1920, height: 1080};
-const topBar = {x: 0, y: 0, width: 1920, height: 32};
 
 test('inset caps margins at a quarter of the area', () => {
     assert.deepEqual(G.inset(monitor, 80, 80), {x: 80, y: 80, width: 1760, height: 920});
@@ -14,54 +13,37 @@ test('inset caps margins at a quarter of the area', () => {
     assert.deepEqual(G.inset(monitor, -5, 0), monitor);
 });
 
-test('strutSide follows the LayoutManager rules', () => {
-    assert.equal(G.strutSide(topBar, monitor), 'top');
-    assert.equal(G.strutSide({x: 0, y: 1000, width: 1920, height: 80}, monitor), 'bottom');
-    assert.equal(G.strutSide({x: 0, y: 0, width: 60, height: 1080}, monitor), 'left');
-    assert.equal(G.strutSide({x: 1860, y: 0, width: 60, height: 1080}, monitor), 'right');
-    // A dock in the middle of the bottom edge
-    assert.equal(G.strutSide({x: 600, y: 1000, width: 700, height: 80}, monitor), 'bottom');
-    assert.equal(G.strutSide({x: 600, y: 400, width: 100, height: 100}, monitor), null);
+const workArea = {x: 0, y: 32, width: 1920, height: 1048}; // below the top bar
+const cfg = {outerH: 24, outerV: 16, scenicH: 80, scenicV: 80};
+
+test('gapArea and scenicRect measure from the work area', () => {
+    assert.deepEqual(G.gapArea(workArea, cfg), {x: 24, y: 48, width: 1872, height: 1016});
+    assert.deepEqual(G.scenicRect(workArea, cfg), {x: 80, y: 112, width: 1760, height: 888});
 });
 
-test('baseInsets takes the deepest strut per side and ignores other monitors', () => {
-    const second = {x: 1920, y: 0, width: 1920, height: 1080};
-    const ins = G.baseInsets(monitor, [
-        topBar,
-        {x: 0, y: 0, width: 1920, height: 20},
-        {x: 600, y: 1000, width: 700, height: 80},
-        {x: 1920, y: 0, width: 1920, height: 50}, // top bar of the second monitor
-    ]);
-    assert.deepEqual(ins, {top: 32, bottom: 80, left: 0, right: 0});
-    assert.deepEqual(G.baseInsets(second, [topBar]), {top: 0, bottom: 0, left: 0, right: 0});
+test('tileRect splits the gapped area with the left/right gap between the halves', () => {
+    const l = G.tileRect(workArea, cfg, 'left');
+    const r = G.tileRect(workArea, cfg, 'right');
+    assert.deepEqual(l, {x: 24, y: 48, width: 924, height: 1016});
+    assert.deepEqual(r, {x: 972, y: 48, width: 924, height: 1016});
+    assert.equal(r.x - (l.x + l.width), 24);
+    // Odd widths: the halves still fill the gapped area exactly.
+    const odd = {...workArea, width: 1921};
+    const lo = G.tileRect(odd, cfg, 'left'), ro = G.tileRect(odd, cfg, 'right');
+    assert.equal(ro.x + ro.width - lo.x, 1921 - 48);
+    assert.equal(ro.x - (lo.x + lo.width), 24);
 });
 
-test('gap struts reach past the panels by the gap', () => {
-    const base = {top: 32, bottom: 0, left: 0, right: 0};
-    const r = G.gapStrutRects(monitor, base, 24, 16);
-    assert.deepEqual(r.top, {x: 0, y: 0, width: 1920, height: 48});
-    assert.deepEqual(r.bottom, {x: 0, y: 1064, width: 1920, height: 16});
-    assert.deepEqual(r.left, {x: 0, y: 0, width: 24, height: 1080});
-    assert.deepEqual(r.right, {x: 1896, y: 0, width: 24, height: 1080});
-    // Our struts are attached to the side they are meant for.
-    for (const side of ['top', 'bottom', 'left', 'right'])
-        assert.equal(G.strutSide(r[side], monitor), side);
-    // The resulting work area is the base area minus the gaps.
-    const workArea = G.areaFromInsets(monitor, G.baseInsets(monitor, [topBar, ...Object.values(r)]));
-    assert.deepEqual(workArea, {x: 24, y: 48, width: 1872, height: 1016});
-});
-
-test('gap 0 means no strut on that axis', () => {
-    const r = G.gapStrutRects(monitor, {top: 32, bottom: 0, left: 0, right: 0}, 0, 10);
-    assert.equal(r.left, null);
-    assert.equal(r.right, null);
-    assert.ok(r.top && r.bottom);
-});
-
-test('scenicRect measures from the base area', () => {
-    const base = {x: 0, y: 32, width: 1920, height: 1048};
-    assert.deepEqual(G.scenicRect(base, {scenicH: 80, scenicV: 80}),
-        {x: 80, y: 112, width: 1760, height: 888});
+test('tileSide recognizes Mutter\'s tile geometry only', () => {
+    assert.equal(G.tileSide({x: 0, y: 32, width: 960, height: 1048}, workArea), 'left');
+    assert.equal(G.tileSide({x: 960, y: 32, width: 960, height: 1048}, workArea), 'right');
+    // Our own pseudo tiles, a pseudo maximize and a vertical maximize are not.
+    assert.equal(G.tileSide(G.tileRect(workArea, cfg, 'left'), workArea), null);
+    assert.equal(G.tileSide(G.gapArea(workArea, cfg), workArea), null);
+    assert.equal(G.tileSide(workArea, workArea), null);
+    assert.equal(G.tileSide({x: 300, y: 32, width: 960, height: 1048}, workArea), null);
+    // A window at the left edge that isn't full height yet.
+    assert.equal(G.tileSide({x: 0, y: 200, width: 960, height: 600}, workArea), null);
 });
 
 test('roundedFrom accepts sizes rounded down by a size increment', () => {
