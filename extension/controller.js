@@ -3,6 +3,7 @@
 // Window logic of Scenic View, independent of GNOME Shell so it can be tested
 // under Node. extension.js feeds it Mutter signals and gives it a `platform`:
 //
+//   windowId(w)      stable id, the same after the extension was re-enabled
 //   maxFlags(w)      0, MAX_H, MAX_V or MAX_BOTH
 //   frameRect(w)     current frame rect
 //   workArea(w)      Mutter's work area of the window's monitor (panels and
@@ -46,8 +47,11 @@ export const MAX_BOTH = 3;
 export const SETTLE_MS = 1000;
 
 export class ScenicController {
-    constructor(platform, config) {
+    // saved: saveState() of a previous controller, locked: see setLocked()
+    constructor(platform, config, {saved = null, locked = false} = {}) {
         this._p = platform;
+        this._saved = saved ?? new Map();
+        this._locked = locked;
         this._cfg = {...config};
         this._windows = new Set();
         // w -> {kind: 'max' | 'tile' | 'scenic', side: 'left' | 'right' (tile),
@@ -79,7 +83,21 @@ export class ScenicController {
         return this._pseudo.get(w)?.kind ?? null;
     }
 
+    // What a new controller needs to carry on. By window id, so that it doesn't
+    // keep windows alive.
+    saveState() {
+        const saved = new Map();
+        for (const w of this._windows) {
+            const p = this._pseudo.get(w);
+            const lastNormal = this._lastNormal.get(w);
+            if (p || lastNormal)
+                saved.set(this._p.windowId(w), {p, lastNormal});
+        }
+        return saved;
+    }
+
     destroy() {
+        this._saved.clear();
         this._windows.clear();
         this._pseudo.clear();
         this._lastNormal.clear();
@@ -97,15 +115,37 @@ export class ScenicController {
         if (this._windows.has(w))
             return;
         this._windows.add(w);
+        const flags = this._p.maxFlags(w);
+        if (this._restore(w, flags))
+            return;
         if (!this._p.eligible(w))
             return;
-        const flags = this._p.maxFlags(w);
         if (flags === 0)
             this._lastNormal.set(w, G.rectOf(this._p.frameRect(w)));
         else if (flags === MAX_BOTH && this._cfg.keepDecoration)
             this._interceptMaximize(w);
         else if (flags === MAX_V && this._tilingOn())
             this._tileChanged(w);
+    }
+
+    // Take over the saved state. True if w is a pseudo window again.
+    _restore(w, flags) {
+        const id = this._p.windowId(w);
+        const s = this._saved.get(id);
+        if (!s)
+            return false;
+        this._saved.delete(id);
+        if (s.p && flags === 0) {
+            this._pseudo.set(w, {...s.p});
+            if (this._p.eligible(w))
+                this._refit(w);
+            return true;
+        }
+        // Maximized or tiled meanwhile: handled like any such window.
+        const restore = s.p?.restore ?? s.lastNormal;
+        if (restore)
+            this._lastNormal.set(w, restore);
+        return false;
     }
 
     removeWindow(w) {
@@ -160,6 +200,8 @@ export class ScenicController {
                 this._fit(w);
                 return;
             }
+            if (this._locked)
+                return; // not the user; setLocked() fits it again
             const g = this._p.frameRect(w);
             const t = this._target(w, p);
             if (!G.sameRect(g, t) && !G.roundedFrom(g, t))
@@ -206,6 +248,21 @@ export class ScenicController {
     workAreasChanged() {
         for (const w of this._pseudo.keys())
             this._refit(w);
+    }
+
+    // While the screen is locked, nobody resizes windows by hand: it is Mutter
+    // adapting them to monitors that come and go around suspend. So pseudo
+    // windows stay pseudo and are fitted again after unlocking.
+    setLocked(locked) {
+        if (locked === this._locked)
+            return;
+        this._locked = locked;
+        if (locked)
+            return;
+        for (const w of this._pseudo.keys()) {
+            if (this._p.eligible(w))
+                this._refit(w);
+        }
     }
 
     setConfig(cfg) {

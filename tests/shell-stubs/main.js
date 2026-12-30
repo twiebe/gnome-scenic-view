@@ -33,6 +33,8 @@ export const layoutManager = addSignalMethods({
     },
 }, ['monitors-changed']);
 
+export const sessionMode = addSignalMethods({isLocked: false}, ['updated']);
+
 export const wm = {
     keybindings: new Map(),
     addKeybinding(name, settings, flags, modes, handler) {

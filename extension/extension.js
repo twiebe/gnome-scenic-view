@@ -18,6 +18,9 @@ import {ScenicController, MAX_H, MAX_V, MAX_BOTH} from './controller.js';
 import {usableShortcuts} from './keys.js';
 
 const SHORTCUT_KEY = 'toggle-scenic-view';
+// GNOME Shell disables and re-enables an extension whenever it disables one that
+// was enabled earlier, e.g. on every lock. Window states survive a gap this long.
+const KEEP_STATE_MS = 2000;
 const MAXIMIZE_BOTH = Meta.MaximizeFlags?.BOTH ?? MAX_BOTH;
 
 function readConfig(settings) {
@@ -52,6 +55,8 @@ function callMaximize(w, method) {
     }
 }
 
+const nowMs = () => GLib.get_monotonic_time() / 1000;
+
 function rectOf(r) {
     return {x: r.x, y: r.y, width: r.width, height: r.height};
 }
@@ -63,6 +68,7 @@ export default class ScenicViewExtension extends Extension {
         this._tracked = new Set();
 
         const platform = {
+            windowId: w => w.get_id(),
             maxFlags,
             frameRect: w => rectOf(w.get_frame_rect()),
             workArea: w => rectOf(w.get_work_area_current_monitor()),
@@ -77,11 +83,17 @@ export default class ScenicViewExtension extends Extension {
             moveResize: (w, r) => w.move_resize_frame(true, r.x, r.y, r.width, r.height),
             later: fn => this._later(fn),
             timeout: (ms, fn) => this._timeout(ms, fn),
-            now: () => GLib.get_monotonic_time() / 1000,
+            now: nowMs,
             log: msg => console.log(`scenic-view: ${msg}`),
         };
 
-        this._controller = new ScenicController(platform, readConfig(this._settings));
+        const saved = this._saved && nowMs() - this._saved.at < KEEP_STATE_MS
+            ? this._saved.state : null;
+        this._saved = null;
+        this._controller = new ScenicController(platform, readConfig(this._settings),
+            {saved, locked: Main.sessionMode.isLocked});
+        Main.sessionMode.connectObject('updated',
+            () => this._controller.setLocked(Main.sessionMode.isLocked), this);
 
         this._settings.connectObject('changed', (s, key) => this._onSettingsChanged(key), this);
 
@@ -107,11 +119,13 @@ export default class ScenicViewExtension extends Extension {
         this._tracked.clear();
         global.display.disconnectObject(this);
         Main.layoutManager.disconnectObject(this);
+        Main.sessionMode.disconnectObject(this);
         this._settings.disconnectObject(this);
         for (const id of this._idles)
             GLib.source_remove(id);
         this._idles.clear();
 
+        this._saved = {at: nowMs(), state: this._controller.saveState()};
         this._controller.destroy();
         this._controller = null;
         this._settings = null;

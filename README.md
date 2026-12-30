@@ -169,9 +169,11 @@ With both edge gaps at 0, tiling is left to GNOME.
 - **Maximized and tiled windows are normal windows for GNOME** (see the trade-offs
   under [Maximize modes](#maximize-modes) and [Tiling](#tiling)).
 - **Lock screen:** the extension stays enabled on the lock screen
-  (`session-modes`), so that maximized and tiled windows keep that state across
-  locking (it is lost when the extension is disabled). The shortcut does nothing
-  there.
+  (`session-modes`), so that scenic, maximized and tiled windows keep that state
+  across locking and suspend. They are sized again after unlocking, in case the
+  monitor changed in between. The shortcut does nothing there. The state is lost
+  when the extension is disabled for more than two seconds (GNOME Shell briefly
+  re-enables extensions when it disables others, e.g. when locking).
 
 ## Troubleshooting
 

@@ -27,8 +27,10 @@ class World {
         this.area = {...WORK_AREA}; // Mutter's work area
         this.gap = GAP;
         this.moveResizeCalls = 0;
+        this.nextId = 1;
         const world = this;
         this.platform = {
+            windowId: w => w.id,
             maxFlags: w => w.flags,
             frameRect: w => ({...w.rect}),
             workArea: () => ({...world.area}),
@@ -77,7 +79,7 @@ class World {
     }
 
     window(rect, opts = {}) {
-        const w = {rect: {...rect}, flags: 0, saved: null, fullscreen: false, ...opts};
+        const w = {id: this.nextId++, rect: {...rect}, flags: 0, saved: null, fullscreen: false, ...opts};
         this.c.addWindow(w);
         this.run();
         return w;
@@ -166,6 +168,32 @@ class World {
         else if (drop)
             this.tile(w, drop);
         this.c.grabEnd(w);
+        this.run();
+    }
+
+    // The extension is disabled and enabled again (GNOME Shell does this to
+    // extensions enabled after one that it disables, e.g. when locking).
+    restart(windows, {locked = false} = {}) {
+        const cfg = this.c.config, saved = this.c.saveState();
+        this.c.destroy();
+        this.c = new ScenicController(this.platform, cfg, {saved, locked});
+        windows.forEach(w => this.c.addWindow(w));
+        this.run();
+    }
+
+    // The monitor is smaller for a moment while waking up. Mutter shrinks the
+    // window before it reports the new work area, and doesn't grow it again.
+    wakeUp(w) {
+        const area = this.area;
+        this.area = {x: 0, y: 32, width: 1280, height: 688};
+        w.rect = {...this.area};
+        this.c.windowChanged(w);
+        this.c.workAreasChanged();
+        this.run();
+        this.advance(SETTLE_MS * 2);
+        this.area = area;
+        this.c.windowChanged(w);
+        this.c.workAreasChanged();
         this.run();
     }
 
@@ -601,5 +629,74 @@ test('only vertically maximized (not at an edge) is not a tile', () => {
     t.configure(w, {...FLOAT, y: t.area.y, height: t.area.height});
     t.run();
     assert.equal(w.flags, MAX_V);
+    assert.ok(!t.c.isPseudo(w));
+});
+
+test('lock and wake-up: scenic, maximized and tiled windows keep size and state', () => {
+    for (const restart of [false, true]) {
+        for (const [enter, expected, kind] of [
+            [(t, w) => t.shortcut(w), t => t.scenic(), 'scenic'],
+            [(t, w) => t.userMaximize(w), t => t.gapped(), 'max'],
+            [(t, w) => t.userTile(w, 'right'), t => t.tiled('right'), 'tile'],
+        ]) {
+            const t = new World();
+            const w = t.window(FLOAT);
+            enter(t, w);
+            t.advance(SETTLE_MS * 2);
+            t.c.setLocked(true);
+            if (restart)
+                t.restart([w], {locked: true});
+            t.wakeUp(w);
+            t.c.setLocked(false);
+            t.run();
+            assert.equal(t.c.pseudoKind(w), kind);
+            assert.deepEqual(w.rect, expected(t));
+            t.advance(SETTLE_MS * 2);
+            enter(t, w); // the same action again goes back
+            assert.deepEqual(w.rect, FLOAT);
+        }
+    }
+});
+
+test('locked: a window resized without a work area change is fitted again on unlock', () => {
+    const t = new World();
+    const w = t.window(FLOAT);
+    t.shortcut(w);
+    t.advance(SETTLE_MS * 2);
+    t.c.setLocked(true);
+    t.configure(w, {x: 0, y: 32, width: 1280, height: 688});
+    t.run();
+    t.c.setLocked(false);
+    t.run();
+    assert.deepEqual(w.rect, t.scenic());
+});
+
+test('restart: a window maximized meanwhile keeps its original restore size', () => {
+    const t = new World();
+    const w = t.window(FLOAT);
+    t.shortcut(w);
+    t.advance(SETTLE_MS * 2);
+    const saved = t.c.saveState(), cfg = t.c.config;
+    t.c.destroy();
+    t.maximize(w);
+    t.run();
+    t.c = new ScenicController(t.platform, cfg, {saved});
+    t.c.addWindow(w);
+    t.run();
+    assert.equal(t.c.pseudoKind(w), 'max');
+    t.advance(SETTLE_MS * 2);
+    t.userMaximize(w);
+    assert.deepEqual(w.rect, FLOAT);
+});
+
+test('after unlocking, resizing a pseudo window makes it a normal window again', () => {
+    const t = new World();
+    const w = t.window(FLOAT);
+    t.shortcut(w);
+    t.c.setLocked(true);
+    t.c.setLocked(false);
+    t.advance(SETTLE_MS * 2);
+    t.configure(w, {...w.rect, width: 700});
+    t.run();
     assert.ok(!t.c.isPseudo(w));
 });
